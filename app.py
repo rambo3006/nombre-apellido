@@ -67,6 +67,7 @@ def nueva_vista_test():
 
 # Función para generar número de recibo global de manera segura utilizando transacciones
 def generar_numero_recibo_global():
+ 
     try:
         ref_config = db.reference('configuracion/ultimo_numero_recibo')
         ref_pagos = db.reference('miembros')
@@ -101,7 +102,8 @@ def generar_numero_recibo_global():
 
 def rellenar_plantilla_pdf(ruta_plantilla, detalles_pago, deudas_pendientes, ruta_salida):
     print("===> Entré a rellenar_plantilla_pdf <===")
-    print("detalles_pago completo:", detalles_pago, flush=True)
+    p
+    rint("detalles_pago completo:", detalles_pago, flush=True)
     try:
         # Leer la plantilla PDF
         reader = PdfReader(ruta_plantilla)
@@ -135,6 +137,7 @@ def rellenar_plantilla_pdf(ruta_plantilla, detalles_pago, deudas_pendientes, rut
         can.drawString(x_pos, y_pos, f"Fecha: {detalles_pago['Fecha'][:10]}")
         y_pos -= 20
         
+     
         monto = float(detalles_pago['Monto'])
         can.drawString(x_pos, y_pos, f"Monto: ${monto:.2f}")
         y_pos -= 20
