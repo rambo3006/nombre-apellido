@@ -201,6 +201,70 @@ def enviar_correo_con_pdf(email_destino, asunto, cuerpo, ruta_pdf):
 # Ruta para agregar un nuevo usuario (miembro, estudiante, proveedor)
 import re
 
+# -----------------------------------------------------------------------------
+# Helper functions for handling names
+#
+# The application now stores the user's names in separate fields (NOMBRES
+# and APELLIDOS) while keeping the full name as a derived field
+# 'NOMBRE COMPLETO'.  These helpers centralize construction and splitting of
+# full names and are used throughout the endpoints.  If a document still
+# uses the old 'NOMBRE COMPLETO' field, these helpers will handle the
+# conversion so legacy data continues to work.
+
+def construir_nombre_completo(nombres: str, apellidos: str) -> str:
+    """Construye el nombre completo a partir de nombres y apellidos.
+
+    Se asegura de que los valores no tengan espacios extra y retorna
+    únicamente la parte disponible si alguno de los campos está vacío.
+    """
+    nombres = (nombres or '').strip()
+    apellidos = (apellidos or '').strip()
+    if nombres and apellidos:
+        return f"{nombres} {apellidos}"
+    return nombres or apellidos
+
+
+def split_nombre_completo(nombre_completo: str):
+    """Divide un nombre completo en (nombres, apellidos).
+
+    La heurística utilizada es tomar la última palabra como apellido y el
+    resto como nombres.  Si sólo hay una palabra se considera que es
+    el nombre y los apellidos quedan vacíos.  Esta función se usa
+    principalmente para migrar registros antiguos que sólo tienen
+    'NOMBRE COMPLETO'.
+    """
+    nombre_completo = (nombre_completo or '').strip()
+    if not nombre_completo:
+        return '', ''
+    parts = nombre_completo.split()
+    if len(parts) == 1:
+        return parts[0], ''
+    # Tomar la última palabra como apellido y el resto como nombres
+    apellidos = parts[-1]
+    nombres = ' '.join(parts[:-1])
+    return nombres, apellidos
+
+
+def get_full_name_from_doc(doc: dict) -> str:
+    """Obtiene el nombre completo de un documento de miembro.
+
+    Si existen los campos NOMBRES y APELLIDOS se utilizan para construir
+    el nombre completo.  De lo contrario se regresa el campo 'NOMBRE COMPLETO'
+    tal cual está almacenado.  Se maneja compatibilidad con distintas
+    capitalizaciones (e.g. 'Nombre Completo').
+    """
+    if not doc:
+        return ''
+    nombres = doc.get('NOMBRES') or doc.get('Nombres') or doc.get('nombres')
+    apellidos = doc.get('APELLIDOS') or doc.get('Apellidos') or doc.get('apellidos')
+    # Si tenemos nombres y apellidos almacenados, construir a partir de ellos
+    if nombres or apellidos:
+        full_name = construir_nombre_completo(nombres or '', apellidos or '')
+        if full_name:
+            return full_name
+    # De lo contrario, recuperar el campo histórico 'NOMBRE COMPLETO'
+    return doc.get('NOMBRE COMPLETO') or doc.get('Nombre Completo') or ''
+
 # Función para generar la clave NOMBRE_APELLIDO en mayúsculas
 def generar_llave_nombre(nombre_completo):
     """
@@ -212,56 +276,83 @@ def generar_llave_nombre(nombre_completo):
 
 @app.route('/editar_usuario', methods=['POST'])
 def editar_usuario():
+    """
+    Crea o actualiza un usuario (miembro/proveedor/estudiante).
+
+    Ahora el endpoint acepta los campos 'nombres' y 'apellidos' de forma
+    explícita.  Si todavía se recibe 'nombre_completo' desde un cliente
+    antiguo se divide automáticamente.  El campo derivado
+    'NOMBRE COMPLETO' se almacena basado en 'nombres' y 'apellidos'.
+    """
     try:
-        data = request.get_json()
-        user_id = data.get('user_id', '').strip()
-        
-        # CAMBIO 1: Leer 'categoria' y 'status' en lugar de los nombres antiguos.
+        data = request.get_json() or {}
+        user_id = (data.get('user_id') or '').strip()
+
+        # Leer categoría y status según la nueva convención
         categoria = data.get('categoria')
-        status = data.get('status', '').strip()
-        
-        nombre_completo = data.get('nombre_completo')
+        status = (data.get('status') or '').strip()
+
+        # Recibir nombres y apellidos explicitamente o derivar de nombre_completo
+        nombres = data.get('nombres')  # Puede ser None
+        apellidos = data.get('apellidos')  # Puede ser None
+        nombre_completo_recibido = data.get('nombre_completo')
+
+        # Si no se pasan nombres/apellidos pero existe nombre_completo, dividirlo
+        if (not nombres or not apellidos) and nombre_completo_recibido:
+            split_nombres, split_apellidos = split_nombre_completo(nombre_completo_recibido)
+            if not nombres:
+                nombres = split_nombres
+            if not apellidos:
+                apellidos = split_apellidos
+
+        # Construir nombre completo a partir de nombres y apellidos
+        nombre_completo = construir_nombre_completo(nombres or '', apellidos or '')
+
         email = data.get('email')
         telefono = data.get('telefono')
         anio_ingreso = data.get('anio_ingreso', '')
         empresa = data.get('empresa', '')
-        fecha_status = data.get('fecha_status', '').strip()
+        fecha_status = (data.get('fecha_status') or '').strip()
 
-        if not user_id: # Modo CREAR
-            if not (categoria and nombre_completo and email and telefono):
-                return jsonify({'message': 'Faltan detalles. Proporcione categoría, nombre, email y teléfono.'}), 400
-        else: # Modo EDITAR
-            if not (nombre_completo and email and telefono):
-                return jsonify({'message': 'Faltan detalles. Proporcione nombre, email y teléfono.'}), 400
+        # Validaciones mínimas
+        if not user_id:  # Modo CREAR
+            if not (categoria and nombres and apellidos and email and telefono):
+                return jsonify({'message': 'Faltan detalles. Proporcione categoría, nombres, apellidos, email y teléfono.'}), 400
+        else:  # Modo EDITAR
+            if not (nombres and apellidos and email and telefono):
+                return jsonify({'message': 'Faltan detalles. Proporcione nombres, apellidos, email y teléfono.'}), 400
 
+        # Generar la llave del usuario si no se recibe user_id
         llave_usuario = user_id if user_id else generar_llave_nombre(nombre_completo)
         ref_usuarios = db.reference(f'miembros/{llave_usuario}')
         usuario_actual = ref_usuarios.get()
 
+        # Si estamos editando y no se envía la categoría, conservar la existente
         if usuario_actual and user_id and not categoria:
             categoria = usuario_actual.get('CATEGORIA')
 
-        # CAMBIO 2: Usar los nuevos nombres de campo ('CATEGORIA', 'STATUS') al guardar en Firebase.
+        # Preparar datos para actualizar; solo incluir valores no vacíos
         usuario_data = {
             'NOMBRE COMPLETO': nombre_completo,
+            'NOMBRES': nombres,
+            'APELLIDOS': apellidos,
             'EMPRESA': empresa,
             'EMAIL': email,
             'TELEFONO': telefono,
             'INGRESO': anio_ingreso,
             'CATEGORIA': categoria,
-            'STATUS': status, # Se guarda el status directamente
+            'STATUS': status,
             'FECHA ESTATUS': fecha_status
         }
-        
-        # Limpiar valores vacíos para no sobreescribir datos existentes con nada
         usuario_data_limpio = {k: v for k, v in usuario_data.items() if v}
 
-        # Si es un usuario nuevo, asegurarse de que tenga al menos un status
+        # Para nuevos usuarios sin status explícito, asignar ACTIVO
         if not usuario_actual and not status:
             usuario_data_limpio['STATUS'] = 'ACTIVO'
 
+        # Ejecutar la actualización en Firebase
         ref_usuarios.update(usuario_data_limpio)
-        
+
         accion = 'actualizado' if usuario_actual else 'agregado'
         logger.info(f"Usuario {accion} correctamente: {nombre_completo} con llave {llave_usuario}")
         return jsonify({'message': f"Usuario {accion} correctamente."}), 201
@@ -303,38 +394,37 @@ def consultar():
 
             resultados = []
             for key, m in miembros.items():
-                nombre_miembro = m.get('NOMBRE COMPLETO', '').lower().strip()
-                if nombre_a_buscar.lower() in nombre_miembro:
+                # Obtener el nombre completo usando helper para soportar datos migrados
+                nombre_completo_doc = get_full_name_from_doc(m)
+                if nombre_a_buscar.lower() in nombre_completo_doc.lower():
                     año_ingreso_str = m.get('INGRESO', None)
-                    estatus = m.get('ESTATUS', 'Activo')
-                    
+                    # Determinar estatus (compatibilidad con claves antiguas)
+                    estatus = m.get('ESTATUS', m.get('STATUS', 'Activo'))
+
                     if año_ingreso_str:
                         try:
-                            año_ingreso = int(año_ingreso_str)
-                            # año_actual = datetime.now().year
-                            # años_membresia = año_actual - año_ingreso
-                            # if años_membresia >= 30:
-                            #    estatus = 'MIEMBRO VITALICIO'
-                            # else:
-                            #    estatus = m.get('ESTATUS', 'Activo')
-                            estatus = m.get('ESTATUS', 'Activo')
+                            int(año_ingreso_str)
                         except ValueError:
-                            logger.error(f"Formato de año inválido para {nombre_miembro}: {año_ingreso_str}")
-                            estatus = m.get('ESTATUS', 'Activo')
-                    else:
-                        estatus = m.get('ESTATUS', 'Activo')
-                    saldo_a_favor = m.get('saldo_a_favor', 0.00)  # Asegúrate de que esto esté definido
+                            logger.error(f"Formato de año inválido para {nombre_completo_doc}: {año_ingreso_str}")
+                    saldo_a_favor = m.get('saldo_a_favor', 0.00)
+
+                    # Extraer nombres y apellidos si existen
+                    nombres_doc = m.get('NOMBRES') or m.get('Nombres') or ''
+                    apellidos_doc = m.get('APELLIDOS') or m.get('Apellidos') or ''
+                    # Preparar la respuesta por miembro
                     resultados.append({
                         'Key': key,
                         'Email': m.get('EMAIL', 'N/A'),
                         'Ingreso': año_ingreso_str or 'N/A',
-                        'Nombre Completo': m.get('NOMBRE COMPLETO', 'N/A'),
+                        'Nombre Completo': nombre_completo_doc or 'N/A',
+                        'Nombres': nombres_doc,
+                        'Apellidos': apellidos_doc,
                         'EMPRESA': m.get('EMPRESA', ''),
                         'Teléfono': m.get('TELEFONO', 'N/A'),
                         'Estatus': estatus,
                         'Pagos': m.get('Pagos', {}),
                         'Deudas': m.get('Deudas', {}),
-                        'saldo_a_favor': saldo_a_favor 
+                        'saldo_a_favor': saldo_a_favor
                     })
 
             if resultados:
@@ -441,7 +531,8 @@ def registrar_pago():
         
         # Lógica de envío de correo y PDF
         detalles_pago_pdf = {
-            "NombreMiembro": datos_miembro.get('NOMBRE COMPLETO', 'Estimado Miembro'),
+            # Utilizar helper para obtener el nombre completo actualizado
+            "NombreMiembro": get_full_name_from_doc(datos_miembro) or 'Estimado Miembro',
             "Empresa": datos_miembro.get('EMPRESA', ''),
             "NumeroRecibo": numero_recibo,
             "Fecha": fecha_registro,
@@ -720,13 +811,12 @@ def listar_doctores():
 
         doctores_filtrados = []
         for key, miembro in miembros.items():
-            # ==============================================================================
-            # ==== CORRECCIÓN FINAL PARA NOMBRES Y OTROS CAMPOS INCONSISTENTES ====
-            # ==============================================================================
-            # Se busca 'NOMBRE COMPLETO', y si no existe, se busca 'Nombre Completo' como alternativa.
-            nombre_completo = miembro.get('NOMBRE COMPLETO', miembro.get('Nombre Completo', 'N/A'))
-            categoria_miembro = miembro.get('CATEGORIA', miembro.get('TIPO USUARIO', '')).strip()
-            status_miembro = miembro.get('STATUS', miembro.get('ESTATUS', '')).strip()
+            # Obtener el nombre completo consistente y sus componentes
+            nombre_completo = get_full_name_from_doc(miembro) or 'N/A'
+            nombres_m = miembro.get('NOMBRES') or miembro.get('Nombres') or ''
+            apellidos_m = miembro.get('APELLIDOS') or miembro.get('Apellidos') or ''
+            categoria_miembro = (miembro.get('CATEGORIA') or miembro.get('TIPO USUARIO') or '').strip()
+            status_miembro = (miembro.get('STATUS') or miembro.get('ESTATUS') or '').strip()
 
             # Lógica de filtrado
             pasa_filtro_categoria = (not categoria_filtro) or (categoria_miembro.upper() == categoria_filtro.upper())
@@ -736,6 +826,8 @@ def listar_doctores():
                 doctores_filtrados.append({
                     'Key'        : key,
                     'NOMBRE COMPLETO': nombre_completo,
+                    'NOMBRES': nombres_m,
+                    'APELLIDOS': apellidos_m,
                     'EMPRESA': miembro.get('EMPRESA', 'N/A'),
                     'EMAIL': miembro.get('EMAIL', 'N/A'),
                     'CATEGORIA': categoria_miembro if categoria_miembro else 'N/A',
@@ -801,14 +893,18 @@ def listar_todas_transacciones():
                     descripcion = ""
 
                 transacciones.append({
-                    'Key'        : key,  
+                    'Key'        : key,
                     'NumeroRecibo': numero_recibo,
                     'Monto': monto,
                     'Concepto': concepto,
                     'Descripcion': descripcion,
                     'Fecha': fecha_str,
                     'FormaPago': pago.get('FormaPago', 'N/A'),
-                    'Miembro': miembro.get('NOMBRE COMPLETO', 'N/A'),
+                    # Utilizar helper para obtener nombre completo actualizado
+                    'Miembro': get_full_name_from_doc(miembro) or 'N/A',
+                    # Incluir nombres y apellidos por separado para el frontend
+                    'Nombres': miembro.get('NOMBRES') or miembro.get('Nombres') or '',
+                    'Apellidos': miembro.get('APELLIDOS') or miembro.get('Apellidos') or '',
                     'Anulado': es_anulado
                 })
 
@@ -1190,6 +1286,49 @@ def eliminar_usuario():
     except Exception as e:
         logger.error(f"Error al eliminar usuario: {e}", exc_info=True)
         return jsonify({'error': 'Error al eliminar usuario.'}), 500
+
+
+# -----------------------------------------------------------------------------
+# Ruta one-shot para migrar nombres
+#
+# Esta ruta recorre todos los miembros almacenados y, para aquellos que
+# todavía no poseen los campos 'NOMBRES' y 'APELLIDOS', los genera a
+# partir del campo heredado 'NOMBRE COMPLETO'.  También actualiza el
+# campo 'NOMBRE COMPLETO' usando la construcción derivada, lo que
+# garantiza que no queden inconsistencias después de la migración.  Se
+# recomienda ejecutar esta ruta una sola vez después de desplegar la
+# actualización que introduce los campos separados de nombres.
+@app.route('/migrar_nombres', methods=['POST'])
+def migrar_nombres():
+    try:
+        ref_miembros = db.reference('miembros')
+        miembros = ref_miembros.get()
+        if not miembros:
+            return jsonify({'message': 'No hay miembros para migrar.'}), 200
+
+        total_actualizados = 0
+        for key, miembro in miembros.items():
+            nombres_existentes = miembro.get('NOMBRES') or miembro.get('Nombres')
+            apellidos_existentes = miembro.get('APELLIDOS') or miembro.get('Apellidos')
+            if nombres_existentes and apellidos_existentes:
+                # Ya migrado
+                continue
+            nombre_completo_existente = miembro.get('NOMBRE COMPLETO') or miembro.get('Nombre Completo') or ''
+            if not nombre_completo_existente:
+                continue
+            nombres_split, apellidos_split = split_nombre_completo(nombre_completo_existente)
+            nuevo_nombre_completo = construir_nombre_completo(nombres_split, apellidos_split)
+            updates = {
+                'NOMBRES': nombres_split,
+                'APELLIDOS': apellidos_split,
+                'NOMBRE COMPLETO': nuevo_nombre_completo
+            }
+            ref_miembros.child(key).update(updates)
+            total_actualizados += 1
+        return jsonify({'message': f'Migración completada. Miembros actualizados: {total_actualizados}'}), 200
+    except Exception as e:
+        logger.error(f"Error en migración de nombres: {e}", exc_info=True)
+        return jsonify({'error': 'Error durante la migración de nombres.'}), 500
         
         
         

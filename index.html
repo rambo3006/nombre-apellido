@@ -159,7 +159,9 @@
           </select>
         </div>
 
-        <div class="form-group"><label for="nombre_completo">Nombre Completo:</label><input type="text" id="nombre_completo"></div>
+        <!-- Separamos el nombre completo en dos campos: Nombres y Apellidos -->
+        <div class="form-group"><label for="nombres">Nombres:</label><input type="text" id="nombres"></div>
+        <div class="form-group"><label for="apellidos">Apellidos:</label><input type="text" id="apellidos"></div>
         <div class="form-group"><label for="email">Email:</label><input type="email" id="email"></div>
         <div class="form-group"><label for="telefono">Teléfono:</label><input type="tel" id="telefono"></div>
         <div class="form-group"><label for="empresa">Empresa:</label><input type="text" id="empresa"></div>
@@ -335,6 +337,35 @@
       estadoCuentaManager: null,
       isMobile: () => window.innerWidth <= 768,
 
+      /**
+       * Construye el nombre completo a partir de nombres y apellidos.
+       * Si alguno de los campos está vacío, devuelve el otro tal cual.
+       */
+      construirNombreCompleto: function(nombres, apellidos) {
+        const n = (nombres || '').trim();
+        const a = (apellidos || '').trim();
+        if (n && a) return `${n} ${a}`;
+        return n || a;
+      },
+
+      /**
+       * Divide un nombre completo en un objeto {nombres, apellidos}. Utiliza la
+       * misma heurística que el backend: la última palabra se considera el
+       * apellido y el resto los nombres. Si sólo hay una palabra, se
+       * asigna a nombres y deja apellidos vacío.
+       */
+      splitNombreCompleto: function(nombreCompleto) {
+        const texto = (nombreCompleto || '').trim();
+        if (!texto) return { nombres: '', apellidos: '' };
+        const parts = texto.split(/\s+/);
+        if (parts.length === 1) {
+          return { nombres: parts[0], apellidos: '' };
+        }
+        const apellidos = parts[parts.length - 1];
+        const nombres = parts.slice(0, parts.length - 1).join(' ');
+        return { nombres, apellidos };
+      },
+
       abrirModal: function(modalId) {
         const modal = document.getElementById(modalId);
         if (modal) modal.style.display = 'flex';
@@ -473,8 +504,20 @@
         const miembro = this.listaMiembrosEncontrados[index];
         this.keyMiembroSeleccionado = miembro.Key;
         this.miembroSeleccionadoData = miembro;
-        document.getElementById('nombre_miembro_grande').textContent = miembro['Nombre Completo'] || 'N/A';
-        document.getElementById('miembro_email').textContent = miembro.Email || 'N/A';
+        // Construir nombre como 'Apellido, Nombres' para mostrarlo
+        const nombres = miembro.NOMBRES || miembro.Nombres || '';
+        const apellidos = miembro.APELLIDOS || miembro.Apellidos || '';
+        let displayNombre;
+        if (apellidos && nombres) {
+          displayNombre = `${apellidos}, ${nombres}`;
+        } else {
+          // Si no hay campos migrados, usar el nombre completo proporcionado
+          const nombreCompleto = miembro['Nombre Completo'] || miembro['NOMBRE COMPLETO'] || '';
+          const partes = this.splitNombreCompleto(nombreCompleto);
+          displayNombre = partes.apellidos && partes.nombres ? `${partes.apellidos}, ${partes.nombres}` : nombreCompleto;
+        }
+        document.getElementById('nombre_miembro_grande').textContent = displayNombre || 'N/A';
+        document.getElementById('miembro_email').textContent = miembro.Email || miembro.EMAIL || 'N/A';
         document.getElementById('miembro_estatus').textContent = miembro.STATUS || miembro.Estatus || 'N/A';
         this.activarMenuMiembro(true);
         this.showSection('seccion_estado_cuenta', document.querySelector('button[data-section="seccion_estado_cuenta"]'));
@@ -519,11 +562,23 @@
               data.respuesta.forEach(tx => {
                 const claseFila = tx.Anulado ? 'style="color:red; text-decoration: line-through;"' : '';
                 const keyMiembroTx = tx.KeyMiembro || tx.key_miembro || tx.Key || tx.key || '';
-                const nombreMiembroTx = tx.Miembro || tx['Nombre Completo'] || '';
+                // Construir nombre a mostrar como 'Apellido, Nombres'
+                const nombresTx = tx.Nombres || tx.NOMBRES || '';
+                const apellidosTx = tx.Apellidos || tx.APELLIDOS || '';
+                let displayNombreTx;
+                if (apellidosTx && nombresTx) {
+                  displayNombreTx = `${apellidosTx}, ${nombresTx}`;
+                } else {
+                  const nombreCompTx = tx.Miembro || tx['Nombre Completo'] || '';
+                  const partesTx = this.splitNombreCompleto(nombreCompTx);
+                  displayNombreTx = partesTx.apellidos && partesTx.nombres ? `${partesTx.apellidos}, ${partesTx.nombres}` : nombreCompTx;
+                }
+                // Nombre completo para dataset (para seleccionar miembro)
+                const nombreCompletoTx = nombresTx && apellidosTx ? `${nombresTx} ${apellidosTx}` : (tx.Miembro || tx['Nombre Completo'] || '');
                 const emailMiembroTx = tx.Email || tx.email || '';
-                const estadoBtn = `<button class="btn btn-secondary btn-sm btn-estado" data-key="${keyMiembroTx}" data-nombre="${nombreMiembroTx}" data-email="${emailMiembroTx}">↗ Estado</button>`;
+                const estadoBtn = `<button class="btn btn-secondary btn-sm btn-estado" data-key="${keyMiembroTx}" data-nombre="${nombreCompletoTx}" data-email="${emailMiembroTx}">↗ Estado</button>`;
                 const conceptoHtml = tx.Anulado ? 'Anulado: ' + tx.Descripcion : tx.Concepto;
-                tbody.innerHTML += `<tr ${claseFila}><td>${tx.NumeroRecibo}</td><td>${tx.Miembro}</td><td>$${parseFloat(tx.Monto).toFixed(2)}</td><td>${conceptoHtml}</td><td>${tx.FormaPago}</td><td>${new Date(tx.Fecha + 'T05:00:00').toLocaleDateString('es-PA')}</td><td style="text-align:center;">${estadoBtn}</td></tr>`;
+                tbody.innerHTML += `<tr ${claseFila}><td>${tx.NumeroRecibo}</td><td>${displayNombreTx}</td><td>$${parseFloat(tx.Monto).toFixed(2)}</td><td>${conceptoHtml}</td><td>${tx.FormaPago}</td><td>${new Date(tx.Fecha + 'T05:00:00').toLocaleDateString('es-PA')}</td><td style="text-align:center;">${estadoBtn}</td></tr>`;
               });
               // attach click handlers after rendering
               tbody.querySelectorAll('.btn-estado').forEach(btn => {
@@ -584,23 +639,30 @@
             if(loader) loader.style.display = 'none';
             if (data.respuesta && data.respuesta.length > 0) {
               if(contador) contador.textContent = data.respuesta.length;
-              data.respuesta.sort((a, b) => (a['NOMBRE COMPLETO'] || '').localeCompare(b['NOMBRE COMPLETO'] || ''));
+              // Ordenar por Apellidos, Nombres si están disponibles
+              data.respuesta.sort((a, b) => {
+                const aApellido = (a.APELLIDOS || a.Apellidos || '').toString();
+                const bApellido = (b.APELLIDOS || b.Apellidos || '').toString();
+                const aNombres = (a.NOMBRES || a.Nombres || '').toString();
+                const bNombres = (b.NOMBRES || b.Nombres || '').toString();
+                const aDisplay = aApellido && aNombres ? `${aApellido}, ${aNombres}` : (a['NOMBRE COMPLETO'] || '');
+                const bDisplay = bApellido && bNombres ? `${bApellido}, ${bNombres}` : (b['NOMBRE COMPLETO'] || '');
+                return aDisplay.localeCompare(bDisplay);
+              });
               let filasHTML = '';
               data.respuesta.forEach(doc => {
-                /*
-                 * Determina la llave y otros datos necesarios para el botón de
-                 * Estado de Cuenta. Algunos registros pueden nombrar la llave
-                 * de formas distintas (Key, key, KEY, key_miembro, etc.), por
-                 * lo que se verifica cada una de ellas. El nombre y el email
-                 * se usan para poblar la vista del miembro una vez redirigido.
-                 */
+                // Determinar la llave y otros datos necesarios para el botón de Estado de Cuenta
                 const keyDoctor = doc.Key || doc.key || doc.KEY || doc.key_miembro || '';
-                const nombreDoctor = doc['NOMBRE COMPLETO'] || doc['Nombre Completo'] || '';
+                const nombresDoctor = doc.NOMBRES || doc.Nombres || '';
+                const apellidosDoctor = doc.APELLIDOS || doc.Apellidos || '';
+                // Display name como 'Apellido, Nombres' o fallback al nombre completo
+                const displayNombre = apellidosDoctor && nombresDoctor ? `${apellidosDoctor}, ${nombresDoctor}` : (doc['NOMBRE COMPLETO'] || doc['Nombre Completo'] || '');
+                // Nombre completo para dataset (nombres + apellidos) o fallback
+                const nombreCompletoDataset = nombresDoctor && apellidosDoctor ? `${nombresDoctor} ${apellidosDoctor}` : (doc['NOMBRE COMPLETO'] || doc['Nombre Completo'] || '');
                 const emailDoctor = doc.EMAIL || doc.Email || doc.email || '';
-                // Construir el botón con clases de Bootstrap y dataset para key/nombre/email
-                const estadoBtn = `<button class="btn btn-secondary btn-sm btn-estado-doctor" data-key="${keyDoctor}" data-nombre="${nombreDoctor}" data-email="${emailDoctor}">↗ Estado</button>`;
+                const estadoBtn = `<button class="btn btn-secondary btn-sm btn-estado-doctor" data-key="${keyDoctor}" data-nombre="${nombreCompletoDataset}" data-email="${emailDoctor}">↗ Estado</button>`;
                 filasHTML += `<tr>
-                    <td>${doc['NOMBRE COMPLETO'] || 'N/A'}</td>
+                    <td>${displayNombre || 'N/A'}</td>
                     <td>${doc.EMPRESA || 'N/A'}</td>
                     <td>${doc.EMAIL || 'N/A'}</td>
                     <td>${doc.CATEGORIA || 'N/A'}</td>
@@ -684,31 +746,44 @@
         const m = this.miembrosEncontradosParaEdicion[index];
         document.getElementById("user_id").value = m.Key || "";
         document.getElementById("categoria_usuario").value = m.CATEGORIA || "";
-        document.getElementById("nombre_completo").value = m['Nombre Completo'] || "";
-        document.getElementById("email").value = m.Email || "";
-        document.getElementById("telefono").value = m.Teléfono || "";
+        // Calcular nombres y apellidos a partir de los campos migrados o del nombre completo
+        const nombresCampo = m.NOMBRES || m.Nombres || '';
+        const apellidosCampo = m.APELLIDOS || m.Apellidos || '';
+        const nombreCompleto = m['Nombre Completo'] || '';
+        let nombres = nombresCampo;
+        let apellidos = apellidosCampo;
+        if (!nombres || !apellidos) {
+          const partes = this.splitNombreCompleto(nombreCompleto);
+          nombres = nombres || partes.nombres;
+          apellidos = apellidos || partes.apellidos;
+        }
+        document.getElementById("nombres").value = nombres || "";
+        document.getElementById("apellidos").value = apellidos || "";
+        document.getElementById("email").value = m.Email || m.EMAIL || "";
+        document.getElementById("telefono").value = m.Teléfono || m.TELEFONO || "";
         document.getElementById("empresa").value = m.EMPRESA || "";
-        document.getElementById("anio_ingreso").value = m.Ingreso || "";
-        document.getElementById("status_usuario").value = m.STATUS || "";
+        document.getElementById("anio_ingreso").value = m.Ingreso || m.INGRESO || "";
+        document.getElementById("status_usuario").value = m.STATUS || m.Estatus || "";
         document.getElementById("fecha_status").value = m['FECHA ESTATUS'] ? m['FECHA ESTATUS'].split(' ')[0] : "";
-        document.getElementById("resultadoBusqueda").innerHTML = `<p style="color:var(--success-color);">Cargado: <strong>${m["Nombre Completo"]}</strong></p>`;
+        document.getElementById("resultadoBusqueda").innerHTML = `<p style="color:var(--success-color);">Cargado: <strong>${nombreCompleto}</strong></p>`;
       },
 
       guardarUsuario: function() {
-        const data = { 
-          user_id: document.getElementById("user_id").value.trim(), 
-          categoria: document.getElementById("categoria_usuario").value.trim(), 
-          status: document.getElementById("status_usuario").value.trim(), 
-          nombre_completo: document.getElementById("nombre_completo").value.trim(), 
-          email: document.getElementById("email").value.trim(), 
-          telefono: document.getElementById("telefono").value.trim(), 
-          empresa: document.getElementById("empresa").value.trim(), 
-          anio_ingreso: document.getElementById("anio_ingreso").value.trim(), 
-          fecha_status: document.getElementById("fecha_status").value.trim() 
+        const data = {
+          user_id: document.getElementById("user_id").value.trim(),
+          categoria: document.getElementById("categoria_usuario").value.trim(),
+          status: document.getElementById("status_usuario").value.trim(),
+          nombres: document.getElementById("nombres").value.trim(),
+          apellidos: document.getElementById("apellidos").value.trim(),
+          email: document.getElementById("email").value.trim(),
+          telefono: document.getElementById("telefono").value.trim(),
+          empresa: document.getElementById("empresa").value.trim(),
+          anio_ingreso: document.getElementById("anio_ingreso").value.trim(),
+          fecha_status: document.getElementById("fecha_status").value.trim()
         };
-        if (!data.nombre_completo || !data.categoria) { 
-          alert("Nombre completo y Categoría son campos obligatorios."); 
-          return; 
+        if (!data.nombres || !data.apellidos || !data.categoria) {
+          alert("Nombres, Apellidos y Categoría son campos obligatorios.");
+          return;
         }
         fetch("/editar_usuario", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data) })
         .then(res => res.json())
